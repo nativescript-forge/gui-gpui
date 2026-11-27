@@ -1,0 +1,133 @@
+warning: methods `active_project`, `run_npm`, `run_npx`, and `spawn_plain` are never used
+    --> src\app.rs:408:12
+     |
+ 206 | impl AppRoot {
+     | ------------ methods in this implementation
+...
+ 408 |     pub fn active_project(&self) -> Option<&ProjectRow> {
+     |            ^^^^^^^^^^^^^^
+...
+1261 |     pub fn run_npm(&mut self, args: Vec<String>, cwd: Option<String>, cx: &mut Context<Self>) {
+     |            ^^^^^^^
+...
+1271 |     pub fn run_npx(&mut self, args: Vec<String>, cwd: Option<String>, cx: &mut Context<Self>) {
+     |            ^^^^^^^
+...
+1284 |     fn spawn_plain(&mut self, program: &str, args: Vec<String>, path: String, cx: &mut Context<Self>) {
+     |        ^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated items `id` and `from_id` are never used
+  --> src\core\bundler_templates.rs:16:12
+   |
+15 | impl ProjectFlavor {
+   | ------------------ associated items in this implementation
+16 |     pub fn id(self) -> &'static str {
+   |            ^^
+...
+28 |     pub fn from_id(id: &str) -> ProjectFlavor {
+   |            ^^^^^^^
+
+warning: constant `FLAVOR_IDS` is never used
+  --> src\core\bundler_templates.rs:78:11
+   |
+78 | pub const FLAVOR_IDS: [&str; 8] = [
+   |           ^^^^^^^^^^
+
+warning: associated items `open_in_memory` and `touch_project` are never used
+   --> src\core\db.rs:79:12
+    |
+ 68 | impl Db {
+    | ------- associated items in this implementation
+...
+ 79 |     pub fn open_in_memory() -> Result<Self> {
+    |            ^^^^^^^^^^^^^^
+...
+222 |     pub fn touch_project(&self, id: i64) -> Result<()> {
+    |            ^^^^^^^^^^^^^
+
+warning: methods `id` and `label` are never used
+   --> src\core\ns.rs:723:12
+    |
+696 | impl NsAction {
+    | ------------- methods in this implementation
+...
+723 |     pub fn id(self) -> &'static str {
+    |            ^^
+...
+748 |     pub fn label(self) -> &'static str {
+    |            ^^^^^
+
+warning: struct `PackageManagerInfo` is never constructed
+    --> src\core\ns.rs:1100:12
+     |
+1100 | pub struct PackageManagerInfo {
+     |            ^^^^^^^^^^^^^^^^^^
+
+warning: associated function `dependency_map` is never used
+    --> src\core\ns.rs:1108:12
+     |
+1107 | impl PackageManagerInfo {
+     | ----------------------- associated function in this implementation
+1108 |     pub fn dependency_map(packages: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+     |            ^^^^^^^^^^^^^^
+
+warning: method `is_running` is never used
+  --> src\core\process.rs:32:12
+   |
+31 | impl ProcessHandle {
+   | ------------------ method in this implementation
+32 |     pub fn is_running(&self) -> bool {
+   |            ^^^^^^^^^^
+
+warning: function `analyze_project` is never used
+   --> src\core\project.rs:219:8
+    |
+219 | pub fn analyze_project(project_path: &str) -> Result<ProjectAnalysis, String> {
+    |        ^^^^^^^^^^^^^^^
+
+warning: fields `id` and `metadata` are never read
+   --> src\core\types.rs:158:9
+    |
+157 | pub struct ActivityLog {
+    |            ----------- fields in this struct
+158 |     pub id: i64,
+    |         ^^
+...
+163 |     pub metadata: Option<String>,
+    |         ^^^^^^^^
+    |
+    = note: `ActivityLog` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: field `overlay` is never read
+  --> src\ui\mod.rs:54:9
+   |
+37 | pub struct Palette {
+   |            ------- field in this struct
+...
+54 |     pub overlay: u32,
+   |         ^^^^^^^
+   |
+   = note: `Palette` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+warning: function `panel` is never used
+   --> src\ui\mod.rs:169:8
+    |
+169 | pub fn panel(theme: Theme) -> Div {
+    |        ^^^^^
+
+warning: function `route_icon` is never used
+   --> src\ui\mod.rs:485:8
+    |
+485 | pub fn route_icon(route: crate::core::types::Route) -> IconName {
+    |        ^^^^^^^^^^
+
+warning: function `link_row` is never used
+   --> src\ui\appmode.rs:125:4
+    |
+125 | fn link_row(theme: Theme, label: &'static str, url: &'static str, cx: &mut Context<AppRoot>) -> AnyElement {
+    |    ^^^^^^^^
+
+warning: `nsforge` (bin "nsforge") generated 14 warnings
+    Finished `dev` profile [optimized + debuginfo] target(s) in 8.41s

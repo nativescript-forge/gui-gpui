@@ -1,0 +1,339 @@
+//! Project discovery & analysis — port of `src-tauri/src/commands/project.rs`.
+
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use super::types::{ProjectAnalysis, SyncStatus};
+use super::util::folder_name;
+
+fn project_file(path: &str, relative: &str) -> PathBuf {
+    Path::new(path).join(relative)
+}
+
+fn read_package_json(project_path: &str) -> Option<Value> {
+    let contents = fs::read_to_string(project_file(project_path, "package.json")).ok()?;
+    serde_json::from_str(&contents).ok()
+}
+
+fn read_package_json_required(project_path: &str) -> Result<Value, String> {
+    let path = project_file(project_path, "package.json");
+    let contents = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read package.json at {}: {}", path.display(), e))?;
+    serde_json::from_str(&contents).map_err(|e| format!("Invalid package.json: {}", e))
+}
+
+/// Looks a dependency up in `dependencies` first, then `devDependencies`.
+pub fn get_dep_version(pkg: &Value, key: &str) -> Option<String> {
+    if let Some(deps) = pkg.get("dependencies").and_then(|v| v.as_object()) {
+        if let Some(v) = deps.get(key).and_then(|v| v.as_str()) {
+            return Some(v.to_string());
+        }
+    }
+    if let Some(dev_deps) = pkg.get("devDependencies").and_then(|v| v.as_object()) {
+        if let Some(v) = dev_deps.get(key).and_then(|v| v.as_str()) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+fn detect_framework(project_path: &str, pkg: &Value) -> Option<String> {
+    let has = |dep: &str| get_dep_version(pkg, dep).is_some();
+
+    if has("@nativescript/angular") || has("@angular/core") {
+        return Some("Angular".to_string());
+    }
+    if has("nativescript-vue") || has("@nativescript/vue") || has("vue") {
+        return Some("Vue".to_string());
+    }
+    if has("react-nativescript") || has("@nativescript/react") || has("react") {
+        return Some("React".to_string());
+    }
+    if has("@nativescript-community/svelte-native") || has("@nativescript/svelte") || has("svelte") {
+        return Some("Svelte".to_string());
+    }
+    if has("@nativescript-community/solid-js") || has("@nativescript/solid") || has("solid-js") {
+        return Some("Solid".to_string());
+    }
+
+    // Default to Core TS or JS by scanning `app/`.
+    let app_path = Path::new(project_path).join("app");
+    if app_path.exists() && app_path.is_dir() {
+        if let Ok(entries) = fs::read_dir(app_path) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_file() {
+                    if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+                        if ext == "ts" {
+                            return Some("Core (TS)".to_string());
+                        } else if ext == "js" {
+                            return Some("Core (JS)".to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if has("typescript") || has("@nativescript/types") {
+        return Some("Core (TS)".to_string());
+    }
+    Some("Core (JS)".to_string())
+}
+
+pub fn detect_ns_version(pkg: &Value) -> Option<String> {
+    get_dep_version(pkg, "@nativescript/core")
+        .or_else(|| get_dep_version(pkg, "tns-core-modules"))
+        .or_else(|| get_dep_version(pkg, "nativescript"))
+}
+
+fn detect_platforms(project_path: &str) -> Vec<String> {
+    let mut platforms = Vec::new();
+    let pkg = read_package_json(project_path);
+
+    let has_android_pkg = pkg
+        .as_ref()
+        .and_then(|p| get_dep_version(p, "@nativescript/android"))
+        .is_some();
+    let has_ios_pkg = pkg
+        .as_ref()
+        .and_then(|p| get_dep_version(p, "@nativescript/ios"))
+        .is_some();
+
+    let has_android_plt = project_file(project_path, "platforms/android").exists();
+    let has_ios_plt = project_file(project_path, "platforms/ios").exists();
+
+    if has_android_pkg || has_android_plt {
+        platforms.push("Android".to_string());
+    }
+    if has_ios_pkg || has_ios_plt {
+        platforms.push("iOS".to_string());
+    }
+    platforms
+}
+
+#[allow(clippy::type_complexity)]
+fn get_android_info(
+    project_path: &str,
+) -> (Option<String>, Option<String>, u32, Option<String>, Option<String>) {
+    let manifest_path = project_file(
+        project_path,
+        "App_Resources/Android/src/main/AndroidManifest.xml",
+    );
+    let gradle_path = project_file(project_path, "App_Resources/Android/app.gradle");
+
+    let mut version_code = None;
+    let mut version_name = None;
+    let mut permissions_count = 0;
+    let mut target_sdk = None;
+    let mut min_sdk = None;
+
+    if let Ok(content) = fs::read_to_string(&manifest_path) {
+        permissions_count = content.matches("<uses-permission").count() as u32;
+    }
+
+    if let Ok(content) = fs::read_to_string(&gradle_path) {
+        for line in content.lines() {
+            let line = line.trim();
+            if line.starts_with("versionCode") {
+                version_code = line.split_whitespace().last().map(|s| s.to_string());
+            }
+            if line.starts_with("versionName") {
+                version_name = line.split('"').nth(1).map(|s| s.to_string());
+            }
+            if line.starts_with("targetSdkVersion") || line.starts_with("compileSdkVersion") {
+                target_sdk = line.split_whitespace().last().map(|s| s.to_string());
+            }
+            if line.starts_with("minSdkVersion") {
+                min_sdk = line.split_whitespace().last().map(|s| s.to_string());
+            }
+        }
+    }
+
+    if version_name.is_none() {
+        if let Some(pkg) = read_package_json(project_path) {
+            version_name = pkg.get("version").and_then(|v| v.as_str()).map(|s| s.to_string());
+        }
+    }
+
+    (version_code, version_name, permissions_count, target_sdk, min_sdk)
+}
+
+fn count_plugins(pkg: &Value) -> u32 {
+    let mut count = 0usize;
+    let is_plugin = |k: &String| k.contains("nativescript-") || k.contains("@nativescript/");
+    if let Some(deps) = pkg.get("dependencies").and_then(|v| v.as_object()) {
+        count += deps.keys().filter(|k| is_plugin(k)).count();
+    }
+    if let Some(dev_deps) = pkg.get("devDependencies").and_then(|v| v.as_object()) {
+        count += dev_deps.keys().filter(|k| is_plugin(k)).count();
+    }
+    count as u32
+}
+
+pub fn analyze_project_path(project_path: &str) -> ProjectAnalysis {
+    let pkg = read_package_json(project_path);
+
+    let name = pkg
+        .as_ref()
+        .and_then(|v| v.get("name"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| folder_name(project_path));
+
+    let framework = pkg.as_ref().and_then(|p| detect_framework(project_path, p));
+    let nativescript_version = pkg.as_ref().and_then(detect_ns_version);
+    let platforms = detect_platforms(project_path);
+
+    let (version_code, version_name, permissions_count, target_sdk, min_sdk) =
+        get_android_info(project_path);
+    let plugins_count = pkg.as_ref().map(count_plugins).unwrap_or(0);
+
+    let created_at = fs::metadata(project_path)
+        .ok()
+        .and_then(|m| m.created().or_else(|_| m.modified()).or_else(|_| m.accessed()).ok())
+        .and_then(|c| c.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    ProjectAnalysis {
+        name,
+        path: project_path.to_string(),
+        nativescript_version,
+        framework,
+        platforms,
+        plugins_count,
+        permissions_count,
+        version_code,
+        version_name,
+        target_sdk,
+        min_sdk,
+        created_at,
+    }
+}
+
+/// All dependencies + devDependencies of a project as a name → version map.
+pub fn get_project_packages(project_path: &str) -> Result<BTreeMap<String, String>, String> {
+    let pkg = read_package_json_required(project_path)?;
+    let mut out = BTreeMap::new();
+    if let Some(deps) = pkg.get("dependencies").and_then(|v| v.as_object()) {
+        for (k, v) in deps.iter() {
+            if let Some(s) = v.as_str() {
+                out.insert(k.to_string(), s.to_string());
+            }
+        }
+    }
+    if let Some(dev_deps) = pkg.get("devDependencies").and_then(|v| v.as_object()) {
+        for (k, v) in dev_deps.iter() {
+            if let Some(s) = v.as_str() {
+                out.entry(k.to_string()).or_insert_with(|| s.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn should_skip_dir(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    matches!(
+        name,
+        "node_modules" | "platforms" | ".git" | "dist" | "target" | ".idea" | ".vscode"
+    )
+}
+
+fn discover_projects_recursive(dir: &Path, depth_left: u32, out: &mut Vec<ProjectAnalysis>) {
+    if depth_left == 0 {
+        return;
+    }
+
+    let package_json = dir.join("package.json");
+    if package_json.exists() {
+        if let Some(pkg) = read_package_json(dir.to_string_lossy().as_ref()) {
+            if detect_ns_version(&pkg).is_some() {
+                out.push(analyze_project_path(&dir.to_string_lossy()));
+                return;
+            }
+        }
+    }
+
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() || should_skip_dir(&path) {
+            continue;
+        }
+        discover_projects_recursive(&path, depth_left - 1, out);
+    }
+}
+
+/// Recursively searches `root_path` for NativeScript projects.
+pub fn discover_projects(root_path: &str, max_depth: u32) -> Result<Vec<ProjectAnalysis>, String> {
+    let root = PathBuf::from(root_path);
+    if !root.exists() {
+        return Err("Folder not found".to_string());
+    }
+    if !root.is_dir() {
+        return Err("Path is not a folder".to_string());
+    }
+
+    let mut results = Vec::new();
+    discover_projects_recursive(&root, max_depth.max(1), &mut results);
+    results.sort_by(|a, b| a.path.cmp(&b.path));
+    results.dedup_by(|a, b| a.path == b.path);
+    Ok(results)
+}
+
+/// Reads `nativescript.config.ts`.
+pub fn read_ns_config(project_path: &str) -> Result<String, String> {
+    let config_path = Path::new(project_path).join("nativescript.config.ts");
+    if !config_path.exists() {
+        return Err("nativescript.config.ts not found".to_string());
+    }
+    fs::read_to_string(config_path).map_err(|e| format!("Failed to read config: {}", e))
+}
+
+/// Writes `nativescript.config.ts`.
+pub fn write_ns_config(project_path: &str, content: &str) -> Result<(), String> {
+    let config_path = Path::new(project_path).join("nativescript.config.ts");
+    fs::write(config_path, content).map_err(|e| format!("Failed to write config: {}", e))
+}
+
+/// Compares `package.json` mtime against `.nsforge/configs/plugins.json` mtime.
+pub fn check_sync_status(project_path: &str) -> SyncStatus {
+    let package_json_path = Path::new(project_path).join("package.json");
+    let plugins_json_path = Path::new(project_path)
+        .join(".nsforge")
+        .join("configs")
+        .join("plugins.json");
+
+    let mtime = |p: &Path| -> Option<u64> {
+        fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+    };
+
+    let package_modified = mtime(&package_json_path);
+    let last_synced = mtime(&plugins_json_path);
+
+    let is_synced = match (package_modified, last_synced) {
+        (Some(pm), Some(ls)) => ls >= pm,
+        (None, _) => true,
+        (_, None) => false,
+    };
+
+    SyncStatus {
+        is_synced,
+        last_synced,
+        package_modified,
+    }
+}
